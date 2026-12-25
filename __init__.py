@@ -26,7 +26,6 @@ parser_args = [
         "kwargs": {
             "action": BooleanOptionalAction,
             "help": "force rescan of disc",
-            "type": bool,
             "default": False,
         },
     },
@@ -35,7 +34,6 @@ parser_args = [
         "kwargs": {
             "action": BooleanOptionalAction,
             "help": "show progress bar",
-            "type": bool,
             "default": True,
         },
     },
@@ -44,7 +42,6 @@ parser_args = [
         "kwargs": {
             "action": BooleanOptionalAction,
             "help": "show extra warning",
-            "type": bool,
             "default": True,
         },
     },

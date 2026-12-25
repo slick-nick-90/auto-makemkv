@@ -1,0 +1,6 @@
+# Enforce LF for all auto-detected text files
+* text=auto eol=lf
+
+# Force CRLF for .bat/.BAT and .cmd/.CMD (including any mixed-case variants)
+*.[bB][aA][tT] text eol=crlf
+*.[cC][mM][dD] text eol=crlf

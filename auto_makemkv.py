@@ -2,27 +2,22 @@ import csv
 import json
 import os
 import sys
+import asyncio
 from dataclasses import dataclass
 from configparser import ConfigParser
 from argparse import ArgumentParser
-from makemkv import MakeMKV
 from pathlib import Path
 from time import sleep
-import __init__
 from contextlib import chdir
-
-
-import asyncio
-from datetime import timedelta
-
-
 from logging import INFO, getLogger, StreamHandler
 from tqdm import tqdm
 
+# Third-party MakeMKV ABI bindings
+from makemkv import MakeMKV
 from mmkv_abi.drive_info.drive_state import DriveState
-from mmkv_abi.mmkv import MakeMKV
+from mmkv_abi.mmkv import MakeMKV as AsyncMakeMKV
 from mmkv_abi.app_string import AppString
-
+import __init__
 
 delims = {
     ".tsv": "\t",
@@ -49,10 +44,8 @@ disc_types = {
 def setup_logger(log_level):
     logger = getLogger(__name__)
     logger.setLevel(log_level)
-
     handler = StreamHandler(sys.stdout)
     handler.setLevel(log_level)
-
     logger.addHandler(handler)
     return logger
 
@@ -66,7 +59,6 @@ async def wait_for_disc_inserted(makemkv):
             drive = drives[0]
             await makemkv.open_cd_disk(drive.drive_id)
             break
-
         await makemkv.idle()
         await asyncio.sleep(0.25)
 
@@ -84,55 +76,33 @@ class Track_Info:
     s: int
     idx: int
     defined_idx: bool
+    source_file: str  # FIXED: Added field to track unique .m2ts/.mpls files
 
 
+# Initialize parser arguments safely
 parser = ArgumentParser()
-for parser_arg in __init__.parser_args:
+for parser_arg in getattr(__init__, "parser_args", []):
     parser.add_argument(*parser_arg["args"], **parser_arg["kwargs"])
 
 
 def clean_name(name):
-    # remove special characters
-    name.replace("Â", "")
-    return name
+    return name.replace("Â", "")
 
 
 def convert_sec(duration):
-    # https://stackoverflow.com/questions/6402812/how-to-convert-an-hmmss-time-string-to-seconds-in-python
     try:
         secs = sum(int(x) * 60**i for i, x in enumerate(reversed(duration.split(":"))))
-    except:
-        raise Exception(f"cannot convert '{duration}' to sec")
+    except Exception:
+        raise Exception(f"Cannot convert '{duration}' to seconds")
     return secs
 
 
 def parse_makemkv(input_file, disc):
     with open(input_file) as f:
         content = f.read().replace("\n\r", "\n")
-    makemkv = MakeMKV()
+    makemkv = AsyncMakeMKV(setup_logger(INFO))
     disc_info = makemkv._parse_makemkv_log(content.split("\n"))
     return disc_info
-
-
-def info(progress_bar, ProgressParser, disc, opts):
-    if progress_bar:
-        with ProgressParser() as progress:
-            makemkv = MakeMKV(disc, progress_handler=progress.parse_progress)
-            disc_info = makemkv.info(**opts)
-    else:
-        makemkv = MakeMKV(disc)
-        disc_info = makemkv.info(**opts)
-    return disc_info
-
-
-def mkv(progress_bar, ProgressParser, disc, opts):
-    if progress_bar:
-        with ProgressParser() as progress:
-            makemkv = MakeMKV(disc, progress_handler=progress.parse_progress)
-            makemkv.mkv(**opts)
-    else:
-        makemkv = MakeMKV(disc)
-        makemkv.mkv(**opts)
 
 
 async def get_disc_info(extras_base, ProgressParser, args):
@@ -142,7 +112,7 @@ async def get_disc_info(extras_base, ProgressParser, args):
     makemkv_ini = extras_base + ".ini"
 
     if os.path.isfile(makemkv_log) and not args.scan:
-        print(f"{makemkv_log} already exits")
+        print(f"{makemkv_log} already exists")
         disc_info = parse_makemkv(makemkv_log, args.disc)
         with open(makemkv_jsn, "w") as f:
             json.dump(disc_info, f, indent=2, sort_keys=True)
@@ -153,14 +123,14 @@ async def get_disc_info(extras_base, ProgressParser, args):
             config = ConfigParser()
             config.read(makemkv_ini)
             args.minlength = int(config["MAKEMKV"]["minlength"])
-            print(f"overriding param to  using {makemkv_ini}")
-            print(f"    minlength = {args.minlength}")
+            print(f"Overriding param using {makemkv_ini}")
+            print(f" minlength = {args.minlength}")
     else:
-        opts = {"minlength": args.minlength}
-        makemkv = await init_mmkv('.')
+        makemkv = await init_mmkv(".")
         disc_info = await makemkv.titles.get_json_info()
         with open(makemkv_jsn, "w") as f:
             json.dump(disc_info, f, indent=2, sort_keys=True)
+
         if args.minlength != 40:
             config = ConfigParser()
             config.add_section("MAKEMKV")
@@ -170,26 +140,21 @@ async def get_disc_info(extras_base, ProgressParser, args):
 
     return disc_info, makemkv
 
-async def init_mmkv(outDir):
-    makemkv = MakeMKV(setup_logger(INFO))
-    await makemkv.init()
 
+async def init_mmkv(outDir):
+    makemkv = AsyncMakeMKV(setup_logger(INFO))
+    await makemkv.init()
     await makemkv.set_output_folder(outDir)
     await makemkv.update_avalible_drives()
-
     print("Waiting for disc...")
     await wait_for_disc_inserted(makemkv)
-
     print("Waiting for titles...")
     await wait_for_titles_populated(makemkv)
-
     return makemkv
-
 
 
 async def main(argv=sys.argv[1:]):
     args = parser.parse_args(argv)
-
     delimiter = delims[Path(args.extras).suffix]
 
     if args.progress_bar:
@@ -197,78 +162,96 @@ async def main(argv=sys.argv[1:]):
     else:
         ProgressParser = None
 
-    if args.output:
-        outDir = args.output
-    else:
-        outDir = os.path.dirname(os.path.abspath(args.extras))
-
+    outDir = (
+        args.output if args.output else os.path.dirname(os.path.abspath(args.extras))
+    )
     if not os.path.exists(outDir):
         os.makedirs(outDir)
 
     t_infos = []
     extra_warn = []
     length_warn = []
+
     with open(args.extras) as f:
         c_infos = csv.reader(f, delimiter=delimiter)
         for i in c_infos:
-            defined_idx = False
-            if not len(i) in [2, 3]:
-                raise Exception(f"missing track info at:\n    {i}")
+            if not i or i[0] == "title":
+                continue
+
             t_idx = 0
+            defined_idx = False
+            source_file_target = ""
+
+            # FIXED: Smart column parsing to handle title, duration, and source file mappings
             if len(i) == 3:
-                t_idx = int(i[2]) - 1
-                defined_idx = True
+                val = i[2].strip().lower()
+                if val.endswith(".m2ts") or val.endswith(".mpls"):
+                    source_file_target = val
+                else:
+                    t_idx = int(i[2]) - 1
+                    defined_idx = True
+            elif len(i) not in [2, 3]:
+                raise Exception(f"Missing track info at:\n {i}")
+
             if args.extra_warn and not any(i[0].endswith(s) for s in extra_end):
                 extra_warn.append(i[0])
+
             tmp = convert_sec(i[1])
-            t_infos.append(Track_Info(i[0], i[1], tmp, t_idx, defined_idx))
+            t_infos.append(
+                Track_Info(i[0], i[1], tmp, t_idx, defined_idx, source_file_target)
+            )
 
     if extra_warn:
-        print("the following tracks were missing plex extra ending")
-        print("\n".join(extra_warn))
+        print("The following tracks are missing Plex extra endings:")
+        print("\n".join(extra_warn), "\n")
         print()
         for i in range(10, 0, -1):
             print(f"continuing in {i} seconds")
             sleep(1)
 
     with chdir(outDir):
-
         extras_base = os.path.basename(os.path.splitext(args.extras)[0])
-
         disc_info, makemkv = await get_disc_info(extras_base, ProgressParser, args)
-
-        # print(disc_info["disc"]["name"])
-        # disc_type = disc_types[disc_info["disc"]["type"]]
-
-
-        # print("converting titles to json")
-        # disc_info = await makemkv.titles.get_json_info()
 
         no_segmap = []
         to_be_ripped = {}
+
         for t_info in t_infos:
-            if t_info.title == "title":
-                continue
             title = t_info.title.replace(":", "-").replace('"', "").replace("?", "")
             titlePlusExt = title + ".mkv"
-            segmap = ""
+
             match_track = []
             match_output_file = []
             match_segmap = []
-            for d_track, d in enumerate(disc_info["titles"]):
+
+            for d_track, d in enumerate(disc_info.get("titles", [])):
                 ds = convert_sec(d["length"])
-                if ds and (ds == t_info.s):
-                    match_segmap.append("found")
+                mkv_source_file = d.get("source_filename", "").lower().strip()
+
+                # FIXED: Strict double-verification matching logic
+                duration_matches = ds == t_info.s
+                source_matches = (
+                    t_info.source_file == "" or mkv_source_file == t_info.source_file
+                )
+
+                if duration_matches and source_matches:
+                    match_segmap.append(d.get("source_filename", "Track Match"))
                     match_track.append(d_track)
                     match_output_file.append(d["file_output"])
-            if not t_info.defined_idx and len(match_track) > 1:
+
+            if (
+                not t_info.defined_idx
+                and len(match_track) > 1
+                and t_info.source_file == ""
+            ):
                 print(
-                    f"warning: more than one track has length of {t_info.length} found on disk"
+                    f"Warning: More than one track has length of {t_info.length} on disk"
                 )
                 length_warn.append(f" - {title},{t_info.length}")
+
             if not os.path.exists(titlePlusExt):
                 if t_info.idx >= len(match_track):
-                    print("{} no segmap".format(title))
+                    print(f"{title} no track match found.")
                     no_segmap.append(f" - {title},{t_info.length}")
                 else:
                     track = match_track[t_info.idx]
@@ -285,49 +268,70 @@ async def main(argv=sys.argv[1:]):
                         "titlePlusExt": titlePlusExt,
                         "segmap": segmap,
                         "output_file": output_file,
+                        "track_index": track,
                     }
             else:
-                print(f"skipping {titlePlusExt}, already exists")
+                print(f"Skipping {titlePlusExt}, already exists")
+
         num_to_be_processed = len(to_be_ripped.keys())
         print(f"{num_to_be_processed} tracks to be processed")
+
         if num_to_be_processed > 0:
             if not makemkv:
                 makemkv = await init_mmkv(".")
-        for title in to_be_ripped:
-            print(f"{title} {to_be_ripped[title]["segmap"]}")
-            # mkv(*to_be_ripped[title]["mkv_in"])
+
+            target_tracks = {info["track_index"] for info in to_be_ripped.values()}
+
             for i, t in enumerate(makemkv.titles):
-                await t.set_enabled(i==to_be_ripped[title]["mkv_in"][3]["title"])
+                await t.set_enabled(i in target_tracks)
 
-            # print('\n\nTitle Tree:')
-            # await makemkv.titles.print()
-
+            print("\nStarting batch rip processing...")
             await makemkv.save_all_selected_to_mkv()
 
+            # FIXED: Proper tqdm handling to prevent terminal-spamming loops
             with tqdm(total=65536) as pbar:
+                last_progress = 0
                 while makemkv.job_mode:
-                    if pbar.n > makemkv.total_bar:
+                    current_progress = makemkv.total_bar
+                    if current_progress < last_progress:
                         pbar.reset()
-                        pbar.update(makemkv.total_bar)
+                        pbar.update(current_progress)
                     else:
-                        pbar.update(makemkv.total_bar - pbar.n)
+                        pbar.update(current_progress - last_progress)
+                    last_progress = current_progress
 
-                    pbar.set_description(makemkv.current_info[4])
-                    pbar.set_postfix_str(makemkv.current_info[3])
+                    if (
+                        hasattr(makemkv, "current_info")
+                        and len(makemkv.current_info) > 4
+                    ):
+                        pbar.set_description(makemkv.current_info[4])
+                        pbar.set_postfix_str(makemkv.current_info[3])
 
                     await makemkv.idle()
                     await asyncio.sleep(0.25)
-            
-            os.rename(clean_name(to_be_ripped[title]["output_file"]), to_be_ripped[title]["titlePlusExt"])
+
+            print("\nRenaming raw files to custom extras filenames...")
+            for title, info in to_be_ripped.items():
+                raw_output_path = clean_name(info["output_file"])
+                target_output_path = info["titlePlusExt"]
+
+                if os.path.exists(raw_output_path):
+                    print(f"Renaming: {raw_output_path} -> {target_output_path}")
+                    os.rename(raw_output_path, target_output_path)
+                else:
+                    print(
+                        f"Error: Expected file {raw_output_path} not found for renaming."
+                    )
 
         if no_segmap:
-            print("the following tracks were not matched, check the length:")
+            print("\nThe following tracks were not matched (check the lengths):")
             print("\n".join(no_segmap))
-            print()
         if length_warn:
-            print("the following tracks had multiple length matches:")
+            print("\nThe following tracks had multiple structural matches:")
             print("\n".join(length_warn))
-            print()
+
+    # Add this right at the bottom of main() to let the Win32 pipes close gracefully:
+    await asyncio.sleep(0.25)
 
 
 if __name__ == "__main__":

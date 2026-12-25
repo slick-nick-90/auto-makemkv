@@ -3,5 +3,7 @@
 *.mkv
 *.tsv
 *.txt
+!requirements.txt
 *.pyc
 .vscode/
+.env
